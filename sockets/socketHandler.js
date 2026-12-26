@@ -8,29 +8,64 @@ let matches = {};
 let socketProfiles = {};
 let userSockets = {};
 let chatCalls = {};
+let skipped = {}; // socket id -> Set of socket ids passed over in the current round
 
-function tryMatch(io) {
-  if (waitingUsers.length < 2) return;
+function recordSkip(a, b) {
+  (skipped[a] ||= new Set()).add(b);
+  (skipped[b] ||= new Set()).add(a);
+}
 
-  let u1, u2;
-  const withLoc = waitingUsers.filter(u => u.lat != null && u.lng != null);
+function forgetSkips(id) {
+  for (const other of skipped[id] || []) skipped[other]?.delete(id);
+  delete skipped[id];
+}
 
-  if (withLoc.length >= 2) {
-    let minDist = Infinity;
-    for (let i = 0; i < withLoc.length; i++) {
-      for (let j = i + 1; j < withLoc.length; j++) {
-        const d = haversineKm(withLoc[i].lat, withLoc[i].lng, withLoc[j].lat, withLoc[j].lng);
-        if (d < minDist) { minDist = d; u1 = withLoc[i]; u2 = withLoc[j]; }
-      }
-    }
-  } else {
-    const pool = [...waitingUsers];
-    const i1 = Math.floor(Math.random() * pool.length);
-    let i2;
-    do { i2 = Math.floor(Math.random() * pool.length); } while (i2 === i1);
-    u1 = pool[i1]; u2 = pool[i2];
+// Closest of the given pairs, or a random one when none of them is located
+function closestPair(pairs) {
+  let closest, minDist = Infinity;
+  for (const [a, b] of pairs) {
+    if (a.lat == null || a.lng == null || b.lat == null || b.lng == null) continue;
+    const d = haversineKm(a.lat, a.lng, b.lat, b.lng);
+    if (d < minDist) { minDist = d; closest = [a, b]; }
   }
+  return closest || pairs[Math.floor(Math.random() * pairs.length)];
+}
 
+// Forget a user's skips involving anyone now waiting
+function restartRound(id) {
+  for (const { id: other } of waitingUsers) {
+    skipped[id]?.delete(other);
+    skipped[other]?.delete(id);
+  }
+}
+
+function findPair(skipperId, justSkippedId) {
+  const all = waitingUsers.flatMap((a, i) => waitingUsers.slice(i + 1).map(b => [a, b]));
+  if (!all.length) return;
+  // The skipper gets first pick
+  const mine = all.filter(pair => pair.some(u => u.id === skipperId));
+  const pool = mine.length ? mine : all;
+  const fresh = pool.filter(([a, b]) => !skipped[a.id]?.has(b.id));
+  if (fresh.length) return closestPair(fresh);
+
+  // Everyone on offer has been skipped: start over from the nearest
+  if (!mine.length) {
+    waitingUsers.forEach(u => restartRound(u.id));
+    return closestPair(pool);
+  }
+  restartRound(skipperId);
+  // ...but pass over the person just skipped if there is anyone else
+  const others = pool.filter(pair => !pair.some(u => u.id === justSkippedId));
+  return closestPair(others.length ? others : pool);
+}
+
+function tryMatch(io, skipperId, justSkippedId) {
+  // Keep going: several people can be waiting at once after skips
+  let pair;
+  while ((pair = findPair(skipperId, justSkippedId))) startMatch(io, ...pair);
+}
+
+function startMatch(io, u1, u2) {
   waitingUsers = waitingUsers.filter(u => u.id !== u1.id && u.id !== u2.id);
   matches[u1.id] = { partnerId: u2.id, accepted: false };
   matches[u2.id] = { partnerId: u1.id, accepted: false };
@@ -85,6 +120,7 @@ function initSockets(io) {
     socket.on('decline', () => {
       const m = matches[socket.id];
       if (!m) return;
+      recordSkip(socket.id, m.partnerId);
       io.to(m.partnerId).emit('partner_declined');
       const me = { id: socket.id, ...socketProfiles[socket.id] };
       const partner = { id: m.partnerId, ...socketProfiles[m.partnerId] };
@@ -92,8 +128,8 @@ function initSockets(io) {
       delete matches[m.partnerId];
       io.to(socket.id).emit('back_to_waiting');
       io.to(partner.id).emit('back_to_waiting');
-      // Put partner back immediately; stagger self re-entry so the same pair
-      // isn't instantly re-matched with each other when they're the only two online
+      // Put partner back immediately; stagger self re-entry, then give the
+      // skipper first pick so they move on to their next-nearest person
       waitingUsers = waitingUsers.filter(u => u.id !== partner.id);
       waitingUsers.push(partner);
       broadcastCount(io);
@@ -102,7 +138,7 @@ function initSockets(io) {
           waitingUsers = waitingUsers.filter(u => u.id !== socket.id);
           waitingUsers.push(me);
           broadcastCount(io);
-          tryMatch(io);
+          tryMatch(io, socket.id, partner.id);
         }
       }, 2000);
     });
@@ -249,9 +285,10 @@ function initSockets(io) {
       io.to(to).emit('chat_message', { message, name });
     });
 
-    socket.on('end_call', () => {
+    socket.on('end_call', (data) => {
       const m = matches[socket.id];
       if (m) {
+        if (data?.skip) recordSkip(socket.id, m.partnerId);
         io.to(m.partnerId).emit('call_ended');
         delete matches[m.partnerId];
         delete matches[socket.id];
@@ -268,6 +305,7 @@ function initSockets(io) {
       }
       delete matches[socket.id];
       delete socketProfiles[socket.id];
+      forgetSkips(socket.id);
       broadcastCount(io);
 
       // Clean up any active chat calls involving this socket

@@ -122,7 +122,7 @@ export function initWebRTC({ showScreen, toast, doJoinWaiting, appendMsg }) {
 
   document.getElementById('btn-skip-call').addEventListener('click', () => {
     if (!state.partnerId) return;
-    endCall(true);
+    endCall(true, true);
     doJoinWaiting();
   });
 
@@ -162,8 +162,8 @@ export function initWebRTC({ showScreen, toast, doJoinWaiting, appendMsg }) {
   });
 }
 
-export function endCall(notify = true) {
-  if (notify && state.partnerId) socket.emit('end_call');
+export function endCall(notify = true, skip = false) {
+  if (notify && state.partnerId) socket.emit('end_call', { skip });
   if (state.pc) { state.pc.close(); state.pc = null; }
   if (state.localStream) { state.localStream.getTracks().forEach(t => t.stop()); state.localStream = null; }
   document.getElementById('remote-video').srcObject = null;
