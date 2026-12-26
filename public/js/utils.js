@@ -4,6 +4,24 @@ export function initials(name) {
   return name ? name.split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2) : '?';
 }
 
+// Element holding plain text. Use for anything a user typed, so it is never parsed as HTML
+export function textEl(tag, className, text) {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  el.textContent = text ?? '';
+  return el;
+}
+
+// Profile picture, or initials when there is none
+export function avatarEl(picture, name, imgClass, fallbackClass) {
+  if (!picture) return textEl('div', fallbackClass, initials(name));
+  const img = document.createElement('img');
+  img.className = imgClass;
+  img.src = picture;
+  img.alt = '';
+  return img;
+}
+
 export function setLoading(btnId, loading, text) {
   const btn = document.getElementById(btnId);
   btn.disabled = loading;

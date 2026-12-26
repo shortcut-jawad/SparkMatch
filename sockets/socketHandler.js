@@ -1,4 +1,7 @@
+const jwt = require('jsonwebtoken');
 const connectDB = require('../config/db');
+const { JWT_SECRET } = require('../config/jwt');
+const User = require('../models/User');
 const Match = require('../models/Match');
 const PermanentMessage = require('../models/PermanentMessage');
 const { haversineKm } = require('../utils/geo');
@@ -42,29 +45,84 @@ function broadcastCount(io) {
   io.emit('waiting_count', { count: waitingUsers.length });
 }
 
+const isObjectId = (v) => typeof v === 'string' && /^[a-f0-9]{24}$/i.test(v);
+
+// What other people see about a user always comes from the database, never from the client
+async function loadProfile(userId) {
+  await connectDB();
+  const u = await User.findById(userId).select('displayName picture bio city').lean();
+  return u && { userId, displayName: u.displayName, picture: u.picture, bio: u.bio || '', city: u.city || '' };
+}
+
+// Resolves to the match only if this user is one of its two members
+async function findMatchFor(userId, matchId) {
+  if (!isObjectId(matchId)) return null;
+  await connectDB();
+  return Match.findOne({ _id: matchId, users: userId });
+}
+
+const getChatCall = (matchId) => (isObjectId(matchId) ? chatCalls[matchId] : undefined);
+
 function initSockets(io) {
+  // Identity comes from the login token, so a client can't claim to be someone else
+  io.use((socket, next) => {
+    try {
+      const { id } = jwt.verify(socket.handshake.auth?.token, JWT_SECRET);
+      if (!isObjectId(id)) throw new Error('Bad user id');
+      socket.userId = id;
+      next();
+    } catch {
+      next(new Error('Unauthorized'));
+    }
+  });
+
   io.on('connection', (socket) => {
+    userSockets[socket.userId] = socket.id;
     socket.emit('waiting_count', { count: waitingUsers.length });
 
-    socket.on('identify', ({ userId }) => {
-      if (!userId) return;
-      socket.userId = userId;
-      userSockets[userId] = socket.id;
-    });
+    // A missing payload must not throw: an uncaught error here takes the whole server down
+    const on = (event, handler) => socket.on(event, (payload) => handler(payload || {}));
+    socket.on('error', () => {});
 
-    socket.on('join_waiting', (profile) => {
-      waitingUsers = waitingUsers.filter(u => u.id !== socket.id); // dedup
-      if (profile.userId) {
-        socket.userId = profile.userId;
-        userSockets[profile.userId] = socket.id;
+    // Live-call traffic may only go to the partner both sides agreed to talk to
+    const isPartner = (to) => {
+      const m = matches[socket.id];
+      return Boolean(m && m.partnerId === to && m.accepted && matches[to]?.accepted);
+    };
+
+    // The other side of a chat call, only if this socket is actually in it
+    const callPeer = (call) => {
+      if (socket.id === call.caller) return call.callee;
+      if (socket.id === call.callee) return call.caller;
+      return undefined;
+    };
+
+    // Bumped on every join/leave so a slow profile lookup can't re-queue someone who left
+    let queueVersion = 0;
+
+    on('join_waiting', async ({ lat, lng }) => {
+      const version = ++queueVersion;
+      let profile;
+      try {
+        profile = await loadProfile(socket.userId);
+      } catch (e) {
+        console.error('Join waiting error:', e);
+        return;
       }
+      if (!profile || version !== queueVersion || !socket.connected) return;
+
+      profile.lat = Number.isFinite(lat) ? lat : null;
+      profile.lng = Number.isFinite(lng) ? lng : null;
+      userSockets[socket.userId] = socket.id;
       socketProfiles[socket.id] = profile;
-      waitingUsers.push({ id: socket.id, ...profile });
+      waitingUsers = waitingUsers.filter(u => u.id !== socket.id); // dedup
+      waitingUsers.push({ ...profile, id: socket.id });
       broadcastCount(io);
       tryMatch(io);
     });
 
     socket.on('leave_waiting', () => {
+      queueVersion++;
       waitingUsers = waitingUsers.filter(u => u.id !== socket.id);
       broadcastCount(io);
     });
@@ -146,15 +204,19 @@ function initSockets(io) {
       }
     });
 
-    socket.on('join_match_room', ({ matchId }) => {
-      if (matchId) socket.join(`match_${matchId}`);
+    on('join_match_room', async ({ matchId }) => {
+      try {
+        const match = await findMatchFor(socket.userId, matchId);
+        if (match && socket.connected) socket.join(`match_${match._id}`);
+      } catch (e) {
+        console.error('Join match room error:', e);
+      }
     });
 
-    socket.on('permanent_message', async ({ matchId, text }) => {
-      if (!text?.trim() || !matchId || !socket.userId) return;
+    on('permanent_message', async ({ matchId, text }) => {
+      if (typeof text !== 'string' || !text.trim()) return;
       try {
-        await connectDB();
-        const match = await Match.findOne({ _id: matchId, users: socket.userId });
+        const match = await findMatchFor(socket.userId, matchId);
         if (!match) return;
         const msg = await PermanentMessage.create({
           matchId,
@@ -175,76 +237,74 @@ function initSockets(io) {
       }
     });
 
-    socket.on('webrtc_offer',   ({ offer, to })      => io.to(to).emit('webrtc_offer',   { offer, from: socket.id }));
-    socket.on('webrtc_answer',  ({ answer, to })     => io.to(to).emit('webrtc_answer',  { answer, from: socket.id }));
-    socket.on('webrtc_ice',     ({ candidate, to })  => io.to(to).emit('webrtc_ice',     { candidate, from: socket.id }));
+    on('webrtc_offer',  ({ offer, to })     => { if (isPartner(to)) io.to(to).emit('webrtc_offer',  { offer, from: socket.id }); });
+    on('webrtc_answer', ({ answer, to })    => { if (isPartner(to)) io.to(to).emit('webrtc_answer', { answer, from: socket.id }); });
+    on('webrtc_ice',    ({ candidate, to }) => { if (isPartner(to)) io.to(to).emit('webrtc_ice',    { candidate, from: socket.id }); });
 
     // ── Chat Call Signaling ──
-    socket.on('chat_call_invite', async ({ matchId, type, callerName, callerPicture }) => {
-      if (!socket.userId || !matchId) return;
+    on('chat_call_invite', async ({ matchId, type }) => {
       try {
-        await connectDB();
-        const match = await Match.findOne({ _id: matchId, users: socket.userId });
+        const match = await findMatchFor(socket.userId, matchId);
         if (!match) return;
-        const partnerId      = match.users.find(u => u.toString() !== socket.userId.toString());
+        const partnerId      = match.users.find(u => u.toString() !== socket.userId)?.toString();
         if (!partnerId) return;
-        const partnerSocket  = userSockets[partnerId.toString()];
+        const partnerSocket  = userSockets[partnerId];
         if (!partnerSocket) { socket.emit('chat_call_unavailable', { matchId }); return; }
-        chatCalls[matchId] = { caller: socket.id, callee: null, type };
-        
+        const caller = await loadProfile(socket.userId);
+        chatCalls[matchId] = { caller: socket.id, callee: null, calleeUserId: partnerId, type };
+
         io.to(partnerSocket).emit('chat_call_incoming', {
           matchId,
           type,
-          callerName:    callerName || socketProfiles[socket.id]?.displayName || 'Someone',
-          callerPicture: callerPicture || socketProfiles[socket.id]?.picture || null,
+          callerName:    caller?.displayName || 'Someone',
+          callerPicture: caller?.picture || null,
         });
       } catch (e) { console.error('Chat call invite error:', e); }
     });
 
-    socket.on('chat_call_accept', ({ matchId }) => {
-      const call = chatCalls[matchId];
-      if (!call) return;
+    on('chat_call_accept', ({ matchId }) => {
+      const call = getChatCall(matchId);
+      if (!call || call.calleeUserId !== socket.userId) return;
       call.callee = socket.id;
       io.to(call.caller).emit('chat_call_accepted', { matchId });
     });
 
-    socket.on('chat_call_reject', ({ matchId }) => {
-      const call = chatCalls[matchId];
-      if (!call) return;
+    on('chat_call_reject', ({ matchId }) => {
+      const call = getChatCall(matchId);
+      if (!call || call.calleeUserId !== socket.userId) return;
       io.to(call.caller).emit('chat_call_rejected', { matchId });
       delete chatCalls[matchId];
     });
 
-    socket.on('chat_call_offer', ({ offer, matchId }) => {
-      const call = chatCalls[matchId];
-      if (!call) return;
-      const target = socket.id === call.caller ? call.callee : call.caller;
+    on('chat_call_offer', ({ offer, matchId }) => {
+      const call = getChatCall(matchId);
+      const target = call && callPeer(call);
       if (target) io.to(target).emit('chat_call_offer', { offer });
     });
 
-    socket.on('chat_call_answer', ({ answer, matchId }) => {
-      const call = chatCalls[matchId];
-      if (!call) return;
-      const target = socket.id === call.callee ? call.caller : call.caller;
+    on('chat_call_answer', ({ answer, matchId }) => {
+      const call = getChatCall(matchId);
+      const target = call && callPeer(call);
       if (target) io.to(target).emit('chat_call_answer', { answer });
     });
 
-    socket.on('chat_call_ice', ({ candidate, matchId }) => {
-      const call = chatCalls[matchId];
-      if (!call) return;
-      const target = socket.id === call.caller ? call.callee : call.caller;
+    on('chat_call_ice', ({ candidate, matchId }) => {
+      const call = getChatCall(matchId);
+      const target = call && callPeer(call);
       if (target) io.to(target).emit('chat_call_ice', { candidate });
     });
 
-    socket.on('chat_call_end', ({ matchId }) => {
-      const call = chatCalls[matchId];
-      if (!call) return;
-      const target = socket.id === call.caller ? call.callee : call.caller;
+    on('chat_call_end', ({ matchId }) => {
+      const call = getChatCall(matchId);
+      // The caller may cancel before anyone has picked up, when there is no peer yet
+      if (!call || (socket.id !== call.caller && socket.id !== call.callee)) return;
+      const target = callPeer(call);
       if (target) io.to(target).emit('chat_call_ended', { matchId });
       delete chatCalls[matchId];
     });
 
-    socket.on('chat_message', ({ message, to }) => {
+    on('chat_message', ({ message, to }) => {
+      if (typeof message !== 'string' || !isPartner(to)) return;
       const name = socketProfiles[socket.id]?.displayName || 'Unknown';
       io.to(to).emit('chat_message', { message, name });
     });

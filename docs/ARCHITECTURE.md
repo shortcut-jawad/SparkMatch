@@ -123,7 +123,8 @@ Complete catalog of incoming client events and outgoing server broadcasts handle
 ![Socket.IO Event Map](images/diagram8-socketio-event-map.png)
 
 ### Key Event Categories:
-- **Queue Events**: `identify`, `join_waiting`, `leave_waiting`, `waiting_count`.
+- **Authentication**: the client sends its JWT in the Socket.IO handshake; connections without a valid token are rejected.
+- **Queue Events**: `join_waiting`, `leave_waiting`, `waiting_count`.
 - **Match Handshake**: `show_profile`, `accept`, `decline`, `partner_accepted`, `partner_declined`, `start_call`, `back_to_waiting`.
 - **Liking & Rooms**: `like_user`, `partner_liked_you`, `mutual_like`, `join_match_room`.
 - **Signaling Events**: `webrtc_offer`, `webrtc_answer`, `webrtc_ice`, `end_call`.

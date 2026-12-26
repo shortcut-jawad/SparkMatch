@@ -1,7 +1,7 @@
 // webrtc.js: WebRTC peer connection setup, call controls (mute/cam/end), and media stream management
 import { socket } from './socket.js';
 import { state }  from './state.js';
-import { initials } from './utils.js';
+import { textEl, avatarEl } from './utils.js';
 import { apiGetIceConfig } from './api.js';
 
 export function initWebRTC({ showScreen, toast, doJoinWaiting, appendMsg }) {
@@ -29,9 +29,7 @@ export function initWebRTC({ showScreen, toast, doJoinWaiting, appendMsg }) {
     document.getElementById('chat-messages').innerHTML        = '';
 
     const wrap = document.getElementById('call-partner-pic-wrap');
-    wrap.innerHTML = state.partnerProfile.picture
-      ? `<img class="call-partner-pic" src="${state.partnerProfile.picture}" alt="" />`
-      : `<div class="call-partner-placeholder">${initials(state.partnerProfile.displayName)}</div>`;
+    wrap.replaceChildren(avatarEl(state.partnerProfile.picture, state.partnerProfile.displayName, 'call-partner-pic', 'call-partner-placeholder'));
 
     showScreen('call');
 
@@ -99,7 +97,7 @@ export function initWebRTC({ showScreen, toast, doJoinWaiting, appendMsg }) {
   socket.on('partner_liked_you', ({ displayName }) => {
     state.partnerLiked = true;
     const notif = document.getElementById('call-like-notification');
-    notif.innerHTML = `<strong>${displayName}</strong> liked you! Tap the like button to connect.`;
+    notif.replaceChildren(textEl('strong', '', displayName), ' liked you! Tap the like button to connect.');
     notif.classList.add('show');
     setTimeout(() => notif.classList.remove('show'), 6000);
   });

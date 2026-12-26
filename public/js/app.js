@@ -2,7 +2,7 @@
 import { state } from './state.js';
 import { socket } from './socket.js';
 import { getToken, saveSession, clearSession, apiGetProfile, apiUpdateProfile, apiDeleteProfile, apiGetMatches, apiGetMatchMessages, apiPostVoiceNote, apiPostChatImage, apiGetIceConfig } from './api.js';
-import { initials, setLoading, compressPic } from './utils.js';
+import { initials, setLoading, compressPic, textEl, avatarEl } from './utils.js';
 import { initLocation, showLocBanner } from './location.js';
 import { initMatchmaking } from './matchmaking.js';
 import { initWebRTC } from './webrtc.js';
@@ -63,13 +63,8 @@ function renderHomeProfile() {
 // ── MATCHING ──
 export function doJoinWaiting() {
   socket.emit('join_waiting', {
-    userId:      state.currentUser.id,
-    displayName: state.currentUser.displayName,
-    picture:     state.currentUser.picture,
-    bio:         state.currentUser.bio,
-    city:        state.currentUser.city || '',
-    lat:         state.locationCoords?.lat ?? null,
-    lng:         state.locationCoords?.lng ?? null,
+    lat: state.locationCoords?.lat ?? null,
+    lng: state.locationCoords?.lng ?? null,
   });
   showScreen('waiting');
 }
@@ -185,7 +180,7 @@ export function appendMsg(msg, name, isMe, isSystem = false) {
     div.textContent = msg;
   } else {
     div.className = `msg-bubble ${isMe ? 'msg-me' : 'msg-them'}`;
-    div.innerHTML = `<div class="msg-label">${isMe ? 'You' : name}</div>${msg}`;
+    div.append(textEl('div', 'msg-label', isMe ? 'You' : name), String(msg));
   }
   chatMessages.appendChild(div);
   chatMessages.scrollTop = chatMessages.scrollHeight;
@@ -258,21 +253,25 @@ function renderMatchList() {
     item.className = 'chat-item';
     item.dataset.matchId = m.id;
 
-    const avatarHtml = m.partner.picture
-      ? `<img src="${m.partner.picture}" style="width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid var(--border)" alt="" />`
-      : `<div class="avatar avatar-gradient" style="width:48px;height:48px;font-size:1.1rem;flex-shrink:0">${initials(m.partner.displayName)}</div>`;
+    const avatar = avatarEl(m.partner.picture, m.partner.displayName, '', 'avatar avatar-gradient');
+    avatar.style.cssText = m.partner.picture
+      ? 'width:48px;height:48px;border-radius:50%;object-fit:cover;border:2px solid var(--border)'
+      : 'width:48px;height:48px;font-size:1.1rem;flex-shrink:0';
 
     const lastText = m.lastMessage
       ? (m.lastMessage.senderName === state.currentUser?.displayName ? 'You: ' : '') + m.lastMessage.text
       : 'Start the conversation!';
 
     item.innerHTML = `
-      <div class="chat-item-avatar">${avatarHtml}</div>
+      <div class="chat-item-avatar"></div>
       <div class="chat-item-info">
-        <div class="chat-item-name">${m.partner.displayName}</div>
-        <div class="chat-item-last">${lastText}</div>
+        <div class="chat-item-name"></div>
+        <div class="chat-item-last"></div>
       </div>
     `;
+    item.querySelector('.chat-item-avatar').append(avatar);
+    item.querySelector('.chat-item-name').textContent = m.partner.displayName;
+    item.querySelector('.chat-item-last').textContent = lastText;
     item.addEventListener('click', () => openChat(m));
     chatsList.appendChild(item);
   });
@@ -285,10 +284,12 @@ async function openChat(match) {
 
   document.getElementById('chats-detail-name').textContent = match.partner.displayName;
 
-  const avatarEl = document.getElementById('chats-detail-avatar');
-  avatarEl.innerHTML = match.partner.picture
-    ? `<img src="${match.partner.picture}" style="width:40px;height:40px;border-radius:50%;object-fit:cover;border:2px solid var(--border)" alt="" />`
-    : `<div class="avatar avatar-gradient" style="width:40px;height:40px;font-size:0.95rem">${initials(match.partner.displayName)}</div>`;
+  const detailAvatarWrap = document.getElementById('chats-detail-avatar');
+  const avatar = avatarEl(match.partner.picture, match.partner.displayName, '', 'avatar avatar-gradient');
+  avatar.style.cssText = match.partner.picture
+    ? 'width:40px;height:40px;border-radius:50%;object-fit:cover;border:2px solid var(--border)'
+    : 'width:40px;height:40px;font-size:0.95rem';
+  detailAvatarWrap.replaceChildren(avatar);
 
   chatsDetailMsgs.innerHTML = '';
   socket.emit('join_match_room', { matchId: match.id });
@@ -314,16 +315,18 @@ export function appendPermanentMsg(msg, partner, container = chatsDetailMsgs) {
   if (msg.type === 'image') {
     div.className = `msg-bubble ${isMe ? 'msg-me' : 'msg-them'} msg-image`;
     div.innerHTML = `
-      <div class="msg-label">${label}</div>
+      <div class="msg-label"></div>
       <div class="msg-image-wrap">
-        <img src="${msg.imageData}" alt="Shared photo" class="msg-image-thumb" />
+        <img alt="Shared photo" class="msg-image-thumb" />
       </div>`;
+    div.querySelector('.msg-label').textContent = label;
     const img = div.querySelector('.msg-image-thumb');
+    img.src = msg.imageData;
     img.addEventListener('click', () => openImageLightbox(msg.imageData));
   } else if (msg.type === 'voice') {
     div.className = `msg-bubble ${isMe ? 'msg-me' : 'msg-them'} msg-voice`;
     div.innerHTML = `
-      <div class="msg-label">${label}</div>
+      <div class="msg-label"></div>
       <div class="voice-note-player">
         <button class="voice-play-btn" aria-label="Play voice note">
           <svg viewBox="0 0 24 24" fill="currentColor" width="16" height="16"><polygon points="5 3 19 12 5 21 5 3"/></svg>
@@ -331,6 +334,7 @@ export function appendPermanentMsg(msg, partner, container = chatsDetailMsgs) {
         <div class="voice-note-track"><div class="voice-note-progress"></div></div>
         <span class="voice-note-dur">${fmtDuration(msg.duration || 0)}</span>
       </div>`;
+    div.querySelector('.msg-label').textContent = label;
 
     const audio    = new Audio(msg.voiceData);
     const playBtn  = div.querySelector('.voice-play-btn');
@@ -355,7 +359,7 @@ export function appendPermanentMsg(msg, partner, container = chatsDetailMsgs) {
     });
   } else {
     div.className = `msg-bubble ${isMe ? 'msg-me' : 'msg-them'}`;
-    div.innerHTML = `<div class="msg-label">${label}</div>${msg.text}`;
+    div.append(textEl('div', 'msg-label', label), msg.text || '');
   }
 
   container.appendChild(div);
@@ -558,7 +562,6 @@ socket.on('permanent_message', (msg) => {
 
 // ── RECONNECT ──
 socket.on('connect', () => {
-  if (state.currentUser) socket.emit('identify', { userId: state.currentUser.id });
   if (state.currentScreen === 'waiting' && state.currentUser) doJoinWaiting();
 });
 
@@ -584,7 +587,6 @@ window.showScreen      = showScreen;
     saveSession(token, user);
     renderHomeProfile();
     showScreen('home');
-    socket.emit('identify', { userId: user.id });
     // Warm the ICE config cache so call setup doesn't wait on it and miss the partner's offer
     apiGetIceConfig();
 

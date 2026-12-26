@@ -1,7 +1,7 @@
 // chat/chatCall.js — WebRTC voice & video calls inside permanent chats (reuses existing signaling backend)
 import { socket }   from '../socket.js';
 import { state }    from '../state.js';
-import { initials, compressPic } from '../utils.js';
+import { compressPic, avatarEl } from '../utils.js';
 import { apiPostChatImage, apiGetIceConfig } from '../api.js';
 import { populateVideoChatSidebar } from '../app.js';
 
@@ -232,12 +232,7 @@ export function startChatCallInvite(matchId, type, partnerName, partnerPicture) 
   document.getElementById('chat-call-ringing-type').textContent =
     type === 'video' ? 'Video Call' : 'Voice Call';
   _showSubview('ringing');
-  socket.emit('chat_call_invite', { 
-    matchId, 
-    type,
-    callerName: state.currentUser?.displayName,
-    callerPicture: state.currentUser?.picture
-  });
+  socket.emit('chat_call_invite', { matchId, type });
 }
 
 export function endChatCall(notify = true) {
@@ -343,17 +338,14 @@ function _setPartnerUI(name, picture) {
 
   // Set large avatar (for ringing/incoming/voice-active overlay panels)
   const overlayPicWraps = document.querySelectorAll('.chat-call-avatar-wrap.chat-call-partner-pic-wrap');
-  const overlayContent = picture
-    ? `<img src="${picture}" class="chat-call-avatar-img" alt="" />`
-    : `<div class="chat-call-avatar-init">${initials(name || '?')}</div>`;
-  overlayPicWraps.forEach(wrap => { wrap.innerHTML = overlayContent; });
+  overlayPicWraps.forEach(wrap => {
+    wrap.replaceChildren(avatarEl(picture, name || '?', 'chat-call-avatar-img', 'chat-call-avatar-init'));
+  });
 
   // Set small header pic (for video call top-left, same style as matching call)
   const headerPicWrap = document.getElementById('chat-call-header-pic-wrap');
   if (headerPicWrap) {
-    headerPicWrap.innerHTML = picture
-      ? `<img class="call-partner-pic" src="${picture}" alt="" />`
-      : `<div class="call-partner-placeholder">${initials(name || '?')}</div>`;
+    headerPicWrap.replaceChildren(avatarEl(picture, name || '?', 'call-partner-pic', 'call-partner-placeholder'));
   }
 
   // Set sidebar title
