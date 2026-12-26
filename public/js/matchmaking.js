@@ -1,7 +1,7 @@
 // matchmaking.js: waiting room management, profile reveal, skip/connect socket event handling
 import { socket } from './socket.js';
 import { state } from './state.js';
-import { initials } from './utils.js';
+import { initials, textEl } from './utils.js';
 
 export function initMatchmaking({ showScreen, toast, doJoinWaiting }) {
 
@@ -57,8 +57,9 @@ export function initMatchmaking({ showScreen, toast, doJoinWaiting }) {
   function onConnect() {
     document.getElementById('btn-connect').disabled = true;
     document.getElementById('btn-skip').disabled    = true;
-    document.getElementById('reveal-actions').innerHTML =
-      `<div style="grid-column:span 2;text-align:center;color:var(--primary-2);font-weight:600;padding:0.5rem">Waiting for ${state.partnerProfile.displayName}... ✨</div>`;
+    const waiting = textEl('div', '', `Waiting for ${state.partnerProfile.displayName}... ✨`);
+    waiting.style.cssText = 'grid-column:span 2;text-align:center;color:var(--primary-2);font-weight:600;padding:0.5rem';
+    document.getElementById('reveal-actions').replaceChildren(waiting);
     socket.emit('accept');
   }
 
